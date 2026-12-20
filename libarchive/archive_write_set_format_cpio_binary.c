@@ -58,6 +58,7 @@ static int	write_header(struct archive_write *, struct archive_entry *);
 
 struct cpio {
 	uint64_t	  entry_bytes_remaining;
+	int		  padding;
 
 	int64_t		  ino_next;
 
@@ -530,8 +531,7 @@ write_header(struct archive_write *a, struct archive_entry *entry)
 	}
 
 	cpio->entry_bytes_remaining = archive_entry_size(entry);
-	if ((cpio->entry_bytes_remaining % 2) != 0)
-		cpio->entry_bytes_remaining++;
+	cpio->padding = (int)(cpio->entry_bytes_remaining % 2);
 
 	/* Write the symlink now. */
 	if (p != NULL  &&  *p != '\0') {
@@ -600,6 +600,12 @@ static int
 archive_write_binary_finish_entry(struct archive_write *a)
 {
 	struct cpio *cpio = a->format_data;
+	int er;
 
-	return (__archive_write_nulls(a, cpio->entry_bytes_remaining));
+	er = __archive_write_nulls(a, (size_t)cpio->entry_bytes_remaining);
+	if (er == ARCHIVE_OK && cpio->padding > 0)
+		er = __archive_write_nulls(a, (size_t)cpio->padding);
+	cpio->entry_bytes_remaining = 0;
+	cpio->padding = 0;
+	return (er);
 }
