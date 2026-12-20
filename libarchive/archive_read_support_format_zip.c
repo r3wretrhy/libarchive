@@ -4031,8 +4031,15 @@ archive_read_format_zip_read_data_skip_streamable(struct archive_read *a)
 	if (zip->end_of_entry)
 		return (ARCHIVE_OK);
 
-	/* So we know we're streaming... */
-	if (0 == (zip->entry->zip_flags & ZIP_LENGTH_AT_END)) {
+	/*
+	 * So we know we're streaming...
+	 * For encrypted entries that carry a nonzero compressed size in the
+	 * local header (e.g. Info-ZIP), skip by compressed length so listing
+	 * does not require a passphrase.
+	 */
+	if (0 == (zip->entry->zip_flags & ZIP_LENGTH_AT_END)
+	    || ((zip->entry->zip_flags & (ZIP_ENCRYPTED | ZIP_STRONG_ENCRYPTED))
+	        && zip->entry->compressed_size > 0)) {
 		/* We know the compressed length, so we can just skip. */
 		bytes_skipped = __archive_read_consume(a,
 					zip->entry_bytes_remaining);
