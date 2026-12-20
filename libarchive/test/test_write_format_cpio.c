@@ -270,6 +270,90 @@ test_big_entries(int (*set_format)(struct archive *), int64_t size, int expected
 }
 
 
+static void
+test_binary_odd_size(int (*set_format)(struct archive *))
+{
+	struct archive_entry *ae;
+	struct archive *a;
+	char buff[4096];
+	char filedata[16];
+	size_t used;
+
+	memset(buff, 0xaa, sizeof(buff));
+
+	assert((a = archive_write_new()) != NULL);
+	assertEqualIntA(a, ARCHIVE_OK, (*set_format)(a));
+	assertEqualIntA(a, ARCHIVE_OK, archive_write_add_filter_none(a));
+	assertEqualIntA(a, ARCHIVE_OK,
+	    archive_write_open_memory(a, buff, sizeof(buff), &used));
+
+	/* Odd-sized entry with oversized write must truncate at declared size
+	 * and write a NUL alignment byte instead of caller bytes past size. */
+	assert((ae = archive_entry_new()) != NULL);
+	archive_entry_copy_pathname(ae, "odd");
+	archive_entry_set_mode(ae, AE_IFREG | 0644);
+	archive_entry_set_size(ae, 5);
+	assertEqualIntA(a, ARCHIVE_OK, archive_write_header(a, ae));
+	archive_entry_free(ae);
+	assertEqualIntA(a, 5, archive_write_data(a, "12345X", 6));
+	assertEqualIntA(a, 0, archive_write_data(a, "Y", 1));
+	assertEqualIntA(a, ARCHIVE_OK, archive_write_finish_entry(a));
+
+	/* Odd-sized entry with short write must zero-pad both data and align. */
+	assert((ae = archive_entry_new()) != NULL);
+	archive_entry_copy_pathname(ae, "short");
+	archive_entry_set_mode(ae, AE_IFREG | 0644);
+	archive_entry_set_size(ae, 5);
+	assertEqualIntA(a, ARCHIVE_OK, archive_write_header(a, ae));
+	archive_entry_free(ae);
+	assertEqualIntA(a, 3, archive_write_data(a, "abc", 3));
+	assertEqualIntA(a, ARCHIVE_OK, archive_write_finish_entry(a));
+
+	/* Subsequent entry verifies archive alignment remains intact. */
+	assert((ae = archive_entry_new()) != NULL);
+	archive_entry_copy_pathname(ae, "next");
+	archive_entry_set_mode(ae, AE_IFREG | 0644);
+	archive_entry_set_size(ae, 4);
+	assertEqualIntA(a, ARCHIVE_OK, archive_write_header(a, ae));
+	archive_entry_free(ae);
+	assertEqualIntA(a, 4, archive_write_data(a, "wxyz", 4));
+
+	assertEqualIntA(a, ARCHIVE_OK, archive_write_close(a));
+	assertEqualInt(ARCHIVE_OK, archive_write_free(a));
+
+	/* Verify the alignment byte after "12345" is NUL, not 'X'.
+	 * Header (26) + "odd\0" (4, even) + "12345" (5) = offset 35. */
+	assertEqualMem(buff + 30, "12345\0", 6);
+
+	/* Read back all three entries. */
+	assert((a = archive_read_new()) != NULL);
+	assertEqualIntA(a, ARCHIVE_OK, archive_read_support_format_all(a));
+	assertEqualIntA(a, ARCHIVE_OK, archive_read_open_memory(a, buff, used));
+
+	assertEqualIntA(a, ARCHIVE_OK, archive_read_next_header(a, &ae));
+	assertEqualString("odd", archive_entry_pathname(ae));
+	assertEqualInt(5, archive_entry_size(ae));
+	assertEqualIntA(a, 5, archive_read_data(a, filedata, sizeof(filedata)));
+	assertEqualMem(filedata, "12345", 5);
+
+	assertEqualIntA(a, ARCHIVE_OK, archive_read_next_header(a, &ae));
+	assertEqualString("short", archive_entry_pathname(ae));
+	assertEqualInt(5, archive_entry_size(ae));
+	assertEqualIntA(a, 5, archive_read_data(a, filedata, sizeof(filedata)));
+	assertEqualMem(filedata, "abc\0\0", 5);
+
+	assertEqualIntA(a, ARCHIVE_OK, archive_read_next_header(a, &ae));
+	assertEqualString("next", archive_entry_pathname(ae));
+	assertEqualInt(4, archive_entry_size(ae));
+	assertEqualIntA(a, 4, archive_read_data(a, filedata, sizeof(filedata)));
+	assertEqualMem(filedata, "wxyz", 4);
+
+	assertEqualIntA(a, ARCHIVE_EOF, archive_read_next_header(a, &ae));
+	assertEqualIntA(a, ARCHIVE_OK, archive_read_close(a));
+	assertEqualInt(ARCHIVE_OK, archive_read_free(a));
+}
+
+
 DEFINE_TEST(test_write_format_cpio)
 {
 	int64_t size_16m = ((int64_t)1) << 24;
@@ -296,4 +380,7 @@ DEFINE_TEST(test_write_format_cpio)
 	    size_16m - 1, ARCHIVE_OK);
 	test_big_entries(archive_write_set_format_cpio_pwb,
 	    size_16m, ARCHIVE_FAILED);
+
+	test_binary_odd_size(archive_write_set_format_cpio_bin);
+	test_binary_odd_size(archive_write_set_format_cpio_pwb);
 }
